@@ -29,7 +29,7 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 if not GOOGLE_API_KEY:
     raise ValueError(
@@ -248,7 +248,11 @@ def create_retriever(vector_store):
 
 def create_rag_chain():
 
-    llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL,google_api_key=GOOGLE_API_KEY)
+    llm = ChatGoogleGenerativeAI(
+        model=GEMINI_MODEL,
+        google_api_key=GOOGLE_API_KEY
+    )
+
     prompt = PromptTemplate.from_template(
         """
         You are a helpful YouTube video assistant.
@@ -273,11 +277,142 @@ def create_rag_chain():
     )
 
     rag_chain = prompt | llm | StrOutputParser()
+
     return rag_chain
 
 
 # ============================================================
-# STEP 5: ANSWER GENERATION WITH SOURCE TIMESTAMPS
+# STEP 5: FULL-VIDEO SUMMARIZATION USING MAP-REDUCE
+# ============================================================
+
+def summarize_video(chunks):
+
+    """
+    Map Phase:
+    Generate a partial summary for every transcript chunk.
+
+    Reduce Phase:
+    Combine partial summaries in batches until one final
+    comprehensive video summary remains.
+    """
+
+    if not chunks:
+        return "No transcript chunks available for summarization."
+
+    llm = ChatGoogleGenerativeAI(
+        model=GEMINI_MODEL,
+        google_api_key=GOOGLE_API_KEY
+    )
+
+    parser = StrOutputParser()
+
+    # ---------------- MAP PHASE ----------------
+
+    map_prompt = PromptTemplate(
+        input_variables=["transcript"],
+        template="""
+        You are summarizing a portion of a YouTube video transcript.
+
+        Summarize the important information in this transcript.
+
+        Instructions:
+        1. Preserve important concepts and explanations.
+        2. Include relevant examples and arguments.
+        3. Retain important technical details.
+        4. Do not introduce information outside the transcript.
+        5. Avoid unnecessary repetition.
+        6. Keep the summary concise but informative.
+
+        Transcript:
+        {transcript}
+
+        Partial Summary:
+        """
+    )
+
+    map_chain = map_prompt | llm | parser
+
+    partial_summaries = []
+
+    print("\n===================================")
+    print("MAP PHASE: GENERATING SUMMARIES")
+    print("===================================")
+
+    for i, chunk in enumerate(chunks):
+
+        summary = map_chain.invoke({
+            "transcript": chunk.page_content
+        })
+
+        partial_summaries.append(summary)
+
+        print(f"Processed chunk {i + 1}/{len(chunks)}")
+
+    # ---------------- REDUCE PHASE ----------------
+
+    reduce_prompt = PromptTemplate(
+        input_variables=["summaries"],
+        template="""
+        You are creating a comprehensive summary of an entire
+        YouTube video using summaries of its transcript sections.
+
+        Combine the following partial summaries into one
+        coherent and well-structured summary.
+
+        Instructions:
+        1. Preserve all major topics and important concepts.
+        2. Remove repetitive information.
+        3. Maintain the logical flow of the video.
+        4. Include important examples and explanations.
+        5. Do not introduce information not present in the summaries.
+        6. Organize the result using meaningful headings.
+        7. Do not omit important information merely to make
+           the summary extremely short.
+
+        Partial Summaries:
+        {summaries}
+
+        Comprehensive Video Summary:
+        """
+    )
+
+    reduce_chain = reduce_prompt | llm | parser
+
+    print("\n===================================")
+    print("REDUCE PHASE: COMBINING SUMMARIES")
+    print("===================================")
+
+    # Repeatedly combine summaries in groups of five.
+    while len(partial_summaries) > 1:
+
+        combined_summaries = []
+
+        for i in range(0, len(partial_summaries), 5):
+
+            batch = partial_summaries[i:i + 5]
+
+            batch_text = "\n\n".join(batch)
+
+            reduced_summary = reduce_chain.invoke({
+                "summaries": batch_text
+            })
+
+            combined_summaries.append(reduced_summary)
+
+            print(
+                f"Combined summary group "
+                f"{i // 5 + 1}"
+            )
+
+        partial_summaries = combined_summaries
+
+    print("\nFull-video summary generated successfully!")
+
+    return partial_summaries[0]
+
+
+# ============================================================
+# STEP 6: ANSWER GENERATION WITH SOURCE TIMESTAMPS
 # ============================================================
 
 def format_timestamp(seconds):
@@ -321,6 +456,7 @@ def answer_question(question, retriever, rag_chain):
         "context": context_text,
         "question": question
     })
+
     if "not available in the video transcript" in answer.lower():
         return answer, []
 
@@ -328,7 +464,7 @@ def answer_question(question, retriever, rag_chain):
 
 
 # ============================================================
-# STEP 6: MAIN PROGRAM
+# STEP 7: MAIN PROGRAM
 # ============================================================
 
 def main():
@@ -366,39 +502,69 @@ def main():
         print("Type 'exit' to stop.")
         print("===================================")
 
+        # Cache the summary so it is not regenerated
+        # every time the user requests it.
+        video_summary = None
+
         # Interactive question-answering loop
         while True:
 
-            question = input("\nYou: ").strip()
+            question = input("\nAsk a question: ").strip()
 
             if question.lower() in ["exit", "quit"]:
-                print("\nChatbot stopped.")
+                print("\nExiting chatbot...")
                 break
 
-            if not question:
+            # Full-video summarization
+            if any(
+                word in question.lower()
+                for word in ["summarize", "summary", "overview"]
+            ):
+
+                if video_summary is None:
+                    video_summary = summarize_video(chunks)
+
+                print("\n===================================")
+                print("FULL VIDEO SUMMARY")
+                print("===================================")
+
+                print(video_summary)
+
                 continue
 
-            answer, source_docs = answer_question(
+            # Existing question-answering pipeline
+            answer, retrieved_docs = answer_question(
                 question,
                 retriever,
                 rag_chain
             )
 
-            print("\nAssistant:")
-            print(answer)
+            print("\nAnswer:", answer)
 
-            print("\nSource Timestamps:")
+            if retrieved_docs:
 
-            for doc in source_docs:
+                print("\nSource Timestamps:")
 
-                start = format_timestamp(doc.metadata["start_time"])
-                end = format_timestamp(doc.metadata["end_time"])
+                for doc in retrieved_docs:
 
-                print(f"- {start} to {end}")
+                    start = format_timestamp(
+                        doc.metadata["start_time"]
+                    )
+
+                    end = format_timestamp(
+                        doc.metadata["end_time"]
+                    )
+
+                    print(f"- {start} to {end}")
 
     except Exception as e:
+
         print("\nError:", e)
 
+
+# ============================================================
+# PROGRAM EXECUTION
+# ============================================================
 
 if __name__ == "__main__":
     main()
