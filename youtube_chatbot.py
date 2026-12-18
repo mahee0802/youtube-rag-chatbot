@@ -1,0 +1,404 @@
+
+import os
+import re
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+from dotenv import load_dotenv
+
+from youtube_transcript_api import YouTubeTranscriptApi
+
+from langchain_core.documents import Document
+from langchain_core.prompts import PromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_community.vectorstores import FAISS
+
+from langchain_google_genai import ChatGoogleGenerativeAI
+
+
+# ============================================================
+# STEP 0: ENVIRONMENT CONFIGURATION
+# ============================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+load_dotenv(BASE_DIR / ".env")
+
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+if not GOOGLE_API_KEY:
+    raise ValueError(
+        "Google API key not found! Please add GOOGLE_API_KEY to your .env file."
+    )
+
+
+# ============================================================
+# STEP 1A: VIDEO URL EXTRACTION
+# ============================================================
+
+def extract_video_id(video_url):
+
+    video_url = video_url.strip()
+
+    # Accept a video ID directly
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_url):
+        return video_url
+
+    # Handle URLs without https://
+    if "://" not in video_url:
+        video_url = "https://" + video_url
+
+    parsed_url = urlparse(video_url)
+
+    hostname = parsed_url.hostname or ""
+
+    video_id = None
+
+    if hostname in ["youtu.be", "www.youtu.be"]:
+        video_id = parsed_url.path.lstrip("/").split("/")[0]
+
+    elif hostname.endswith("youtube.com"):
+
+        if parsed_url.path == "/watch":
+            video_id = parse_qs(parsed_url.query).get("v", [None])[0]
+
+        elif parsed_url.path.startswith(("/embed/", "/shorts/", "/live/")):
+            video_id = parsed_url.path.split("/")[2]
+
+    if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise ValueError("Invalid YouTube URL or video ID.")
+
+    return video_id
+
+
+# ============================================================
+# STEP 1B: TRANSCRIPT EXTRACTION
+# ============================================================
+
+def get_transcript(video_id):
+
+    try:
+        api = YouTubeTranscriptApi()
+
+        transcript_data = api.fetch(
+            video_id,
+            languages=["en"]
+        )
+
+        segments = []
+
+        for item in transcript_data:
+
+            segments.append({
+                "text": item.text,
+                "start": item.start,
+                "duration": item.duration
+            })
+
+        if not segments:
+            raise ValueError("The transcript is empty.")
+
+        print("\nTranscript fetched successfully!")
+        print("Total transcript segments:", len(segments))
+
+        return segments
+
+    except Exception as e:
+        raise RuntimeError(
+            f"Could not retrieve transcript: {e}"
+        )
+
+
+# ============================================================
+# STEP 1C: TIMESTAMP-AWARE TEXT CHUNKING
+# ============================================================
+
+def create_chunks(segments):
+
+    chunk_size = 1000
+    chunk_overlap = 200
+
+    # Split unusually long individual transcript segments first.
+    small_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=0
+    )
+
+    atomic_segments = []
+
+    for segment in segments:
+
+        text = segment["text"]
+
+        if len(text) > chunk_size:
+            pieces = small_splitter.split_text(text)
+        else:
+            pieces = [text]
+
+        for piece in pieces:
+            atomic_segments.append({
+                "text": piece,
+                "start": segment["start"],
+                "end": segment["start"] + segment["duration"]
+            })
+
+    documents = []
+
+    start_index = 0
+
+    while start_index < len(atomic_segments):
+
+        current_text = []
+        current_length = 0
+
+        start_time = atomic_segments[start_index]["start"]
+        end_time = start_time
+
+        end_index = start_index
+
+        while end_index < len(atomic_segments):
+
+            segment_text = atomic_segments[end_index]["text"]
+
+            if current_text and current_length + len(segment_text) > chunk_size:
+                break
+
+            current_text.append(segment_text)
+            current_length += len(segment_text)
+
+            end_time = max(end_time, atomic_segments[end_index]["end"])
+
+            end_index += 1
+
+        combined_text = "\n".join(current_text)
+
+        documents.append(
+            Document(
+                page_content=combined_text,
+                metadata={
+                    "start_time": start_time,
+                    "end_time": end_time
+                }
+            )
+        )
+
+        # Retain approximately 200 characters of overlap.
+        next_index = end_index
+        overlap_length = 0
+
+        while (
+            next_index > start_index + 1
+            and overlap_length < chunk_overlap
+        ):
+            next_index -= 1
+            overlap_length += len(
+                atomic_segments[next_index]["text"]
+            )
+
+        start_index = max(start_index + 1, next_index)
+
+    print("\nText chunking completed!")
+    print("Total chunks created:", len(documents))
+
+    return documents
+
+
+# ============================================================
+# STEP 1D: EMBEDDING GENERATION AND FAISS STORAGE
+# ============================================================
+
+def create_vector_store(chunks):
+
+    embeddings = HuggingFaceEmbeddings(
+        model_name="sentence-transformers/all-MiniLM-L6-v2"
+    )
+
+    vector_store = FAISS.from_documents(
+        documents=chunks,
+        embedding=embeddings
+    )
+
+    print("\nDocuments successfully embedded and stored in FAISS!")
+
+    return vector_store
+
+
+# ============================================================
+# STEP 2: RETRIEVAL
+# ============================================================
+
+def create_retriever(vector_store):
+
+    retriever = vector_store.as_retriever(
+        search_type="similarity",
+        search_kwargs={"k": 4}
+    )
+
+    return retriever
+
+
+# ============================================================
+# STEP 3: AUGMENTATION AND STEP 4: GENERATION
+# ============================================================
+
+def create_rag_chain():
+
+    llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL,google_api_key=GOOGLE_API_KEY)
+    prompt = PromptTemplate.from_template(
+        """
+        You are a helpful YouTube video assistant.
+
+        Answer the user's question ONLY using the provided transcript context.
+
+        Instructions:
+        1. Do not make up information.
+        2. If the answer is not available in the context, clearly say
+           that the information is not available in the video transcript.
+        3. Give clear and informative answers.
+        4. Do not use outside knowledge.
+
+        Transcript Context:
+        {context}
+
+        Question:
+        {question}
+
+        Answer:
+        """
+    )
+
+    rag_chain = prompt | llm | StrOutputParser()
+    return rag_chain
+
+
+# ============================================================
+# STEP 5: ANSWER GENERATION WITH SOURCE TIMESTAMPS
+# ============================================================
+
+def format_timestamp(seconds):
+
+    seconds = int(seconds)
+
+    hours = seconds // 3600
+    minutes = (seconds % 3600) // 60
+    seconds = seconds % 60
+
+    if hours > 0:
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+    return f"{minutes:02d}:{seconds:02d}"
+
+
+def answer_question(question, retriever, rag_chain):
+
+    # Retrieve relevant transcript chunks
+    retrieved_docs = retriever.invoke(question)
+
+    if not retrieved_docs:
+        return "No relevant transcript information found.", []
+
+    # Include timestamps in the context supplied to Gemini
+    context_parts = []
+
+    for doc in retrieved_docs:
+
+        start = format_timestamp(doc.metadata["start_time"])
+        end = format_timestamp(doc.metadata["end_time"])
+
+        context_parts.append(
+            f"[Timestamp: {start} - {end}]\n{doc.page_content}"
+        )
+
+    context_text = "\n\n".join(context_parts)
+
+    # Generate the answer
+    answer = rag_chain.invoke({
+        "context": context_text,
+        "question": question
+    })
+    if "not available in the video transcript" in answer.lower():
+        return answer, []
+
+    return answer, retrieved_docs
+
+
+# ============================================================
+# STEP 6: MAIN PROGRAM
+# ============================================================
+
+def main():
+
+    print("\n===================================")
+    print("       YOUTUBE RAG CHATBOT")
+    print("===================================")
+
+    video_url = input("\nEnter YouTube video URL: ")
+
+    try:
+
+        video_id = extract_video_id(video_url)
+
+        print("\nVideo ID:", video_id)
+
+        # Step 1: Transcript extraction
+        segments = get_transcript(video_id)
+
+        # Step 2: Text chunking
+        chunks = create_chunks(segments)
+
+        # Step 3: Embeddings and FAISS
+        vector_store = create_vector_store(chunks)
+
+        # Step 4: Retriever
+        retriever = create_retriever(vector_store)
+
+        # Step 5: Gemini RAG chain
+        rag_chain = create_rag_chain()
+
+        print("\n===================================")
+        print("Video processed successfully!")
+        print("You can now ask questions.")
+        print("Type 'exit' to stop.")
+        print("===================================")
+
+        # Interactive question-answering loop
+        while True:
+
+            question = input("\nYou: ").strip()
+
+            if question.lower() in ["exit", "quit"]:
+                print("\nChatbot stopped.")
+                break
+
+            if not question:
+                continue
+
+            answer, source_docs = answer_question(
+                question,
+                retriever,
+                rag_chain
+            )
+
+            print("\nAssistant:")
+            print(answer)
+
+            print("\nSource Timestamps:")
+
+            for doc in source_docs:
+
+                start = format_timestamp(doc.metadata["start_time"])
+                end = format_timestamp(doc.metadata["end_time"])
+
+                print(f"- {start} to {end}")
+
+    except Exception as e:
+        print("\nError:", e)
+
+
+if __name__ == "__main__":
+    main()
