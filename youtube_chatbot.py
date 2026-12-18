@@ -19,6 +19,9 @@ from langchain_community.vectorstores import FAISS
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
+
 
 # ============================================================
 # STEP 0: ENVIRONMENT CONFIGURATION
@@ -285,6 +288,39 @@ def create_rag_chain():
 # STEP 5: FULL-VIDEO SUMMARIZATION USING MAP-REDUCE
 # ============================================================
 
+def generate_partial_summary(index, chunk, map_chain, max_retries=3):
+
+    for attempt in range(max_retries):
+        try:
+            summary = map_chain.invoke({
+                "transcript": chunk.page_content
+            })
+            return summary
+
+        except Exception as e:
+
+            error_message = str(e).upper()
+
+            retryable = any(code in error_message for code in [
+                "429",
+                "RESOURCE_EXHAUSTED",
+                "503",
+                "UNAVAILABLE",
+                "500"
+            ])
+
+            if not retryable or attempt == max_retries - 1:
+                raise
+
+            wait_time = 2 ** attempt
+
+            print(
+                f"Chunk {index + 1} failed temporarily. "
+                f"Retrying in {wait_time} seconds..."
+            )
+
+            time.sleep(wait_time)
+
 def summarize_video(chunks):
 
     """
@@ -332,21 +368,33 @@ def summarize_video(chunks):
 
     map_chain = map_prompt | llm | parser
 
-    partial_summaries = []
+    partial_summaries = [None] * len(chunks)
 
     print("\n===================================")
-    print("MAP PHASE: GENERATING SUMMARIES")
+    print("MAP PHASE: PARALLEL PROCESSING")
     print("===================================")
 
-    for i, chunk in enumerate(chunks):
+    max_workers = 5
+    completed = 0
 
-        summary = map_chain.invoke({
-            "transcript": chunk.page_content
-        })
-
-        partial_summaries.append(summary)
-
-        print(f"Processed chunk {i + 1}/{len(chunks)}")
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {
+        executor.submit(
+            generate_partial_summary,
+            i,
+            chunk,
+            map_chain
+        ): i
+        for i, chunk in enumerate(chunks)
+    }
+    for future in as_completed(futures):
+        index = futures[future]
+        partial_summaries[index] = future.result()
+        completed += 1
+        print(
+            f"Processed chunk {completed}/{len(chunks)} "
+            f"(Chunk {index + 1} completed)"
+        )
 
     # ---------------- REDUCE PHASE ----------------
 
