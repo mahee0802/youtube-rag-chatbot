@@ -312,13 +312,13 @@ def generate_partial_summary(index, chunk, map_chain, max_retries=3):
             if not retryable or attempt == max_retries - 1:
                 raise
 
-            wait_time = 2 ** attempt
-
-            print(
-                f"Chunk {index + 1} failed temporarily. "
-                f"Retrying in {wait_time} seconds..."
-            )
-
+            retry_match = re.search(r"retry in\s*([\d.]+)\s*s",str(e),re.IGNORECASE)
+            if retry_match:
+                wait_time = float(retry_match.group(1))
+            else:
+                wait_time = 2 ** attempt
+            print(f"Chunk {index + 1} failed temporarily. "
+                f"Retrying in {wait_time:.1f} seconds...")
             time.sleep(wait_time)
 
 def invoke_reduce_with_retry(reduce_chain, batch_text, max_retries=3):
