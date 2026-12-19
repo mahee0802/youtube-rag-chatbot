@@ -407,7 +407,7 @@ def summarize_video(chunks):
     partial_summaries = [None] * len(chunks)
     failed_chunks = []
 
-    # Keep the worker count at 3 while testing API rate limits.
+    # Process transcript chunks in parallel using 5 workers.
     with ThreadPoolExecutor(max_workers=5) as executor:
         futures = {
             executor.submit(
