@@ -334,6 +334,8 @@ def summarize_video(chunks):
 
     if not chunks:
         return "No transcript chunks available for summarization."
+    
+    total_start_time = time.perf_counter()
 
     llm = ChatGoogleGenerativeAI(
         model=GEMINI_MODEL,
@@ -377,6 +379,8 @@ def summarize_video(chunks):
     max_workers = 5
     completed = 0
 
+    map_start_time = time.perf_counter()
+
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
         executor.submit(
@@ -395,6 +399,8 @@ def summarize_video(chunks):
             f"Processed chunk {completed}/{len(chunks)} "
             f"(Chunk {index + 1} completed)"
         )
+    map_end_time = time.perf_counter()
+    map_time = map_end_time - map_start_time
 
     # ---------------- REDUCE PHASE ----------------
 
@@ -429,6 +435,7 @@ def summarize_video(chunks):
     print("\n===================================")
     print("REDUCE PHASE: COMBINING SUMMARIES")
     print("===================================")
+    reduce_start_time = time.perf_counter()
 
     # Repeatedly combine summaries in groups of five.
     while len(partial_summaries) > 1:
@@ -453,9 +460,19 @@ def summarize_video(chunks):
             )
 
         partial_summaries = combined_summaries
+    reduce_end_time = time.perf_counter()
+    reduce_time = reduce_end_time - reduce_start_time
 
+    total_end_time = time.perf_counter()
+    total_time = total_end_time - total_start_time
+    print("\n===================================")
+    print("SUMMARIZATION EXECUTION TIME")
+    print("===================================")
+    print(f"Map execution time:   {map_time:.2f} seconds")
+    print(f"Reduce execution time: {reduce_time:.2f} seconds")
+    print(f"Total execution time:  {total_time:.2f} seconds")
     print("\nFull-video summary generated successfully!")
-
+    
     return partial_summaries[0]
 
 
