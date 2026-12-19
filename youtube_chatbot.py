@@ -402,33 +402,36 @@ def summarize_video(chunks):
     map_end_time = time.perf_counter()
     map_time = map_end_time - map_start_time
 
-    # ---------------- REDUCE PHASE ----------------
+    
+# ---------------- REDUCE PHASE ----------------
 
-    reduce_prompt = PromptTemplate(
-        input_variables=["summaries"],
-        template="""
-        You are creating a comprehensive summary of an entire
-        YouTube video using summaries of its transcript sections.
+    reduce_prompt = PromptTemplate(input_variables=["summaries"],
+        template="""You are an expert technical summarization assistant.
+            Your task is to combine partial summaries of different
+            sections of a YouTube video into one comprehensive summary.Carefully analyze all the partial summaries before
+            generating the final output.
 
-        Combine the following partial summaries into one
-        coherent and well-structured summary.
+            Instructions:
 
-        Instructions:
-        1. Preserve all major topics and important concepts.
-        2. Remove repetitive information.
-        3. Maintain the logical flow of the video.
-        4. Include important examples and explanations.
-        5. Do not introduce information not present in the summaries.
-        6. Organize the result using meaningful headings.
-        7. Do not omit important information merely to make
-           the summary extremely short.
+            1. COVERAGE: Preserve all major topics, subtopics, definitions, technical concepts and important details.
+            2. TECHNICAL DEPTH: Retain important technical explanations, mechanisms, processes, formulas and relationships between concepts.
+            Do not oversimplify technical information.
+            3. EXAMPLES: Preserve meaningful examples, demonstrations and analogies that help explain important concepts.
+            4. REMOVE REPETITION: Combine repeated explanations of the same concept without unnecessarily repeating information.
+            Do not remove unique information while doing so.
+            5. LOGICAL FLOW: Arrange the content in a coherent sequence that follows the progression of topics in the video.
+            Maintain connections between related concepts.
+            6. ACCURACY: Use only information provided in the partial summaries.Do not introduce external knowledge, assumptions
+            or unsupported explanations. Do not change the meaning of technical statements.
+            7. STRUCTURE: Organize the summary using meaningful headings and subheadings wherever appropriate.
+            Use bullet points for important explanations and maintain readability.
+            8. COMPLETENESS: Do not excessively shorten the summary. Prioritize preserving important information
+            over producing a very short output.
+            9. CONSISTENCY: If the same concept appears in multiple summaries, consolidate the information into one clear explanation.
+            Avoid contradictions and unnecessary repetition.
+            Partial Summaries{summaries}
+            Comprehensive Video Summary:""")
 
-        Partial Summaries:
-        {summaries}
-
-        Comprehensive Video Summary:
-        """
-    )
 
     reduce_chain = reduce_prompt | llm | parser
 
