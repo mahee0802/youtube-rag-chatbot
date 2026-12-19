@@ -321,6 +321,7 @@ def generate_partial_summary(index, chunk, map_chain, max_retries=3):
 
             time.sleep(wait_time)
 
+
 def summarize_video(chunks):
 
     """
@@ -345,6 +346,7 @@ def summarize_video(chunks):
     parser = StrOutputParser()
 
     # ---------------- MAP PHASE ----------------
+    map_start_time = time.perf_counter()
 
     map_prompt = PromptTemplate(
         input_variables=["transcript"],
@@ -371,34 +373,38 @@ def summarize_video(chunks):
     map_chain = map_prompt | llm | parser
 
     partial_summaries = [None] * len(chunks)
+    failed_chunks = []
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        futures = {executor.submit(
+            generate_partial_summary,i,chunk,map_chain): i for i, chunk in enumerate(chunks)}
 
-    print("\n===================================")
-    print("MAP PHASE: PARALLEL PROCESSING")
-    print("===================================")
+        for future in as_completed(futures):
+            index = futures[future]
+            try:
+                partial_summaries[index] = future.result()
+                print(
+                f"Completed Map processing: "
+                f"{index + 1}/{len(chunks)}"
+                )
+            except Exception as e:
+                failed_chunks.append((index, str(e)))
+                print(
+                f"FAILED: Chunk {index + 1}/{len(chunks)} "
+                f"after all retry attempts."
+                )
+                print(f"Error: {e}")
 
-    max_workers = 5
-    completed = 0
+    #Check whether any chunks failed
 
-    map_start_time = time.perf_counter()
-
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {
-        executor.submit(
-            generate_partial_summary,
-            i,
-            chunk,
-            map_chain
-        ): i
-        for i, chunk in enumerate(chunks)
-    }
-    for future in as_completed(futures):
-        index = futures[future]
-        partial_summaries[index] = future.result()
-        completed += 1
-        print(
-            f"Processed chunk {completed}/{len(chunks)} "
-            f"(Chunk {index + 1} completed)"
-        )
+    if failed_chunks:
+        print("\nMAP PHASE FAILED.")
+        print("The following chunks could not be processed:")
+        for index, error in failed_chunks:
+            print(f"Chunk {index + 1}: {error}")
+            raise RuntimeError(
+            f"Summarization stopped because "
+            f"{len(failed_chunks)} chunk(s) failed."
+            )
     map_end_time = time.perf_counter()
     map_time = map_end_time - map_start_time
 
