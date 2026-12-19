@@ -71,7 +71,7 @@ youtube-rag-chatbot/
 ### 1. Clone the Repository
 
 ```bash
-git clone <your-repository-url>
+git clone https://github.com/mahee0802/youtube-rag-chatbot
 cd youtube-rag-chatbot
 ```
 

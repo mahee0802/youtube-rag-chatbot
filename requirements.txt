@@ -8,3 +8,5 @@ sentence-transformers
 faiss-cpu
 youtube-transcript-api
 python-dotenv
+fastapi
+uvicorn
