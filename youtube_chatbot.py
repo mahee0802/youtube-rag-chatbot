@@ -321,6 +321,49 @@ def generate_partial_summary(index, chunk, map_chain, max_retries=3):
 
             time.sleep(wait_time)
 
+def invoke_reduce_with_retry(reduce_chain, batch_text, max_retries=3):
+
+    for attempt in range(max_retries):
+
+        try:
+            return reduce_chain.invoke({
+                "summaries": batch_text
+            })
+
+        except Exception as e:
+
+            error_message = str(e).upper()
+
+            retryable = any(code in error_message for code in [
+                "429",
+                "RESOURCE_EXHAUSTED",
+                "503",
+                "UNAVAILABLE",
+                "500"
+            ])
+
+            if not retryable or attempt == max_retries - 1:
+                raise
+
+            # Check whether Gemini provided a suggested retry delay
+            retry_match = re.search(
+                r"retry in\s*([\d.]+)\s*s",
+                str(e),
+                re.IGNORECASE
+            )
+
+            if retry_match:
+                wait_time = float(retry_match.group(1))
+            else:
+                wait_time = 2 ** attempt
+
+            print(
+                f"Reduce request failed temporarily. "
+                f"Retrying in {wait_time:.1f} seconds..."
+            )
+
+            time.sleep(wait_time)
+
 
 def summarize_video(chunks):
 
@@ -374,7 +417,7 @@ def summarize_video(chunks):
 
     partial_summaries = [None] * len(chunks)
     failed_chunks = []
-    with ThreadPoolExecutor(max_workers=5) as executor:
+    with ThreadPoolExecutor(max_workers=3) as executor:
         futures = {executor.submit(
             generate_partial_summary,i,chunk,map_chain): i for i, chunk in enumerate(chunks)}
 
@@ -452,23 +495,15 @@ def summarize_video(chunks):
         combined_summaries = []
 
         for i in range(0, len(partial_summaries), 5):
-
+        
             batch = partial_summaries[i:i + 5]
 
             batch_text = "\n\n".join(batch)
-
-            reduced_summary = reduce_chain.invoke({
-                "summaries": batch_text
-            })
-
+            reduced_summary = invoke_reduce_with_retry(
+                reduce_chain,batch_text,max_retries=3)
             combined_summaries.append(reduced_summary)
-
-            print(
-                f"Combined summary group "
-                f"{i // 5 + 1}"
-            )
-
-        partial_summaries = combined_summaries
+            print(f"Combined summary group " f"{i // 5 + 1}")
+            partial_summaries = combined_summaries
     reduce_end_time = time.perf_counter()
     reduce_time = reduce_end_time - reduce_start_time
 
@@ -481,7 +516,7 @@ def summarize_video(chunks):
     print(f"Reduce execution time: {reduce_time:.2f} seconds")
     print(f"Total execution time:  {total_time:.2f} seconds")
     print("\nFull-video summary generated successfully!")
-    
+
     return partial_summaries[0]
 
 
