@@ -1,6 +1,3 @@
-from typing import Any
-from uuid import uuid4
-
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -14,6 +11,7 @@ from backend.services.rag import (
 from backend.services.summarizer import summarize_video
 from backend.services.transcript import extract_video_id, get_transcript
 from backend.services.vector_store import create_retriever, create_vector_store
+from backend.session_store import session_store
 
 # Local frontend development origins allowed to call this backend.
 # Add or update origins in this list as your frontend setup changes.
@@ -39,9 +37,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Simple in-memory session storage keyed by session_id.
-video_sessions: dict[str, dict[str, Any]] = {}
 
 
 class VideoProcessRequest(BaseModel):
@@ -127,20 +122,16 @@ def process_video(payload: VideoProcessRequest):
             detail=f"Failed to index video transcript: {exc}",
         ) from exc
 
-    session_id = uuid4().hex
-    video_sessions[session_id] = {
-        "session_id": session_id,
-        "video_id": video_id,
-        "video_url": video_url,
-        "chunks": chunks,
-        "vector_store": vector_store,
-        "retriever": retriever,
-        "chunk_count": len(chunks),
-        "summary": None,
-    }
+    session = session_store.create_session(
+        video_id=video_id,
+        video_url=video_url,
+        chunks=chunks,
+        vector_store=vector_store,
+        retriever=retriever,
+    )
 
     return VideoProcessResponse(
-        session_id=session_id,
+        session_id=session["session_id"],
         video_id=video_id,
         status="processed",
         chunk_count=len(chunks),
@@ -158,7 +149,7 @@ def chat_with_video(payload: ChatRequest):
     if not question:
         raise HTTPException(status_code=400, detail="Question must not be empty.")
 
-    session = video_sessions.get(session_id)
+    session = session_store.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found. Please process a video first.")
 
@@ -197,13 +188,14 @@ def summarize_processed_video(payload: SummarizeRequest):
     if not session_id:
         raise HTTPException(status_code=400, detail="Session ID must not be empty.")
 
-    session = video_sessions.get(session_id)
+    session = session_store.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found. Please process a video first.")
 
     if session["summary"] is None:
         try:
-            session["summary"] = summarize_video(session["chunks"])
+            summary = summarize_video(session["chunks"])
+            session_store.set_summary(session_id, summary)
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
@@ -220,7 +212,7 @@ def summarize_processed_video(payload: SummarizeRequest):
 def get_video_status(session_id: str):
     """Return processing status and summary cache state for a session."""
     normalized_session_id = session_id.strip()
-    session = video_sessions.get(normalized_session_id)
+    session = session_store.get_session(normalized_session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found. Please process a video first.")
 
