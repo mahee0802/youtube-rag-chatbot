@@ -6,6 +6,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.services.chunking import create_chunks
+from backend.services.rag import (
+    answer_question,
+    create_rag_chain,
+    format_timestamp,
+)
 from backend.services.transcript import extract_video_id, get_transcript
 from backend.services.vector_store import create_retriever, create_vector_store
 
@@ -47,6 +52,22 @@ class VideoProcessResponse(BaseModel):
     video_id: str
     status: str
     chunk_count: int
+
+
+class ChatRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, description="Session ID returned by /api/video/process.")
+    question: str = Field(..., min_length=1, description="Question about the processed YouTube video.")
+
+
+class SourceTimestamp(BaseModel):
+    start: str
+    end: str
+
+
+class ChatResponse(BaseModel):
+    session_id: str
+    answer: str
+    sources: list[SourceTimestamp]
 
 
 @app.get("/")
@@ -105,4 +126,47 @@ def process_video(payload: VideoProcessRequest):
         video_id=video_id,
         status="processed",
         chunk_count=len(chunks),
+    )
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+def chat_with_video(payload: ChatRequest):
+    """Answer a question using the session's FAISS retriever and RAG chain."""
+    session_id = payload.session_id.strip()
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Session ID must not be empty.")
+
+    question = payload.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question must not be empty.")
+
+    session = video_sessions.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found. Please process a video first.")
+
+    try:
+        rag_chain = create_rag_chain()
+        answer, retrieved_docs = answer_question(
+            question,
+            session["retriever"],
+            rag_chain,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to answer question: {exc}",
+        ) from exc
+
+    sources = [
+        SourceTimestamp(
+            start=format_timestamp(doc.metadata["start_time"]),
+            end=format_timestamp(doc.metadata["end_time"]),
+        )
+        for doc in retrieved_docs
+    ]
+
+    return ChatResponse(
+        session_id=session_id,
+        answer=answer,
+        sources=sources,
     )
