@@ -1,3 +1,5 @@
+import time
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -107,20 +109,54 @@ def process_video(payload: VideoProcessRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    try:
-        segments = get_transcript(video_id)
-        chunks = create_chunks(segments)
-    except (RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    total_start = time.perf_counter()
+    cached = session_store.get_cached_video(video_id)
 
-    try:
-        vector_store = create_vector_store(chunks)
+    if cached is not None:
+        chunks = cached["chunks"]
+        vector_store = cached["vector_store"]
         retriever = create_retriever(vector_store)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to index video transcript: {exc}",
-        ) from exc
+        total_time = time.perf_counter() - total_start
+        print(
+            f"\nReused cached index for video {video_id} "
+            f"({len(chunks)} chunks) in {total_time:.4f}s"
+        )
+    else:
+        try:
+            transcript_start = time.perf_counter()
+            segments = get_transcript(video_id)
+            transcript_time = time.perf_counter() - transcript_start
+
+            chunk_start = time.perf_counter()
+            chunks = create_chunks(segments)
+            chunk_time = time.perf_counter() - chunk_start
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        try:
+            index_start = time.perf_counter()
+            vector_store = create_vector_store(chunks)
+            retriever = create_retriever(vector_store)
+            index_time = time.perf_counter() - index_start
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to index video transcript: {exc}",
+            ) from exc
+
+        session_store.cache_video(
+            video_id=video_id,
+            chunks=chunks,
+            vector_store=vector_store,
+        )
+
+        total_time = time.perf_counter() - total_start
+        print(
+            f"Video {video_id} processed in {total_time:.3f}s "
+            f"(transcript: {transcript_time:.3f}s, "
+            f"chunking: {chunk_time:.3f}s, "
+            f"indexing: {index_time:.3f}s)"
+        )
 
     session = session_store.create_session(
         video_id=video_id,

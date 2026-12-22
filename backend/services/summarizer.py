@@ -127,15 +127,13 @@ def summarize_video(chunks):
         template="""
         You are summarizing a portion of a YouTube video transcript.
 
-        Summarize the important information in this transcript.
+        Summarize the key points in this transcript concisely as clear bullet points.
 
         Instructions:
-        1. Preserve important concepts and explanations.
-        2. Include relevant examples and arguments.
-        3. Retain important technical details.
-        4. Do not introduce information outside the transcript.
-        5. Avoid unnecessary repetition.
-        6. Keep the summary concise but informative.
+        1. Preserve important concepts, technical details, and explanations.
+        2. Include key examples and arguments.
+        3. Do not introduce information outside the transcript.
+        4. Avoid filler, repetition, and introductory phrasing.
 
         Transcript:
         {transcript}
@@ -149,35 +147,44 @@ def summarize_video(chunks):
     partial_summaries = [None] * len(chunks)
     failed_chunks = []
 
-    # Process transcript chunks in parallel using 5 workers.
-    with ThreadPoolExecutor(max_workers=5) as executor:
-        futures = {
-            executor.submit(
-                generate_partial_summary,
-                index,
-                chunk,
-                map_chain
-            ): index
-            for index, chunk in enumerate(chunks)
-        }
+    if len(chunks) == 1:
+        try:
+            partial_summaries[0] = generate_partial_summary(0, chunks[0], map_chain)
+            print("Completed Map processing: 1/1")
+        except Exception as e:
+            failed_chunks.append((0, str(e)))
+            print("FAILED: Chunk 1/1 after all retry attempts.")
+            print(f"Error: {e}")
+    else:
+        # Process transcript chunks in parallel using 5 workers.
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            futures = {
+                executor.submit(
+                    generate_partial_summary,
+                    index,
+                    chunk,
+                    map_chain
+                ): index
+                for index, chunk in enumerate(chunks)
+            }
 
-        for future in as_completed(futures):
-            index = futures[future]
+            for future in as_completed(futures):
+                index = futures[future]
 
-            try:
-                partial_summaries[index] = future.result()
-                print(
-                    f"Completed Map processing: "
-                    f"{index + 1}/{len(chunks)}"
-                )
+                try:
+                    partial_summaries[index] = future.result()
+                    print(
+                        f"Completed Map processing: "
+                        f"{index + 1}/{len(chunks)}"
+                    )
 
-            except Exception as e:
-                failed_chunks.append((index, str(e)))
-                print(
-                    f"FAILED: Chunk {index + 1}/{len(chunks)} "
-                    f"after all retry attempts."
-                )
-                print(f"Error: {e}")
+                except Exception as e:
+                    failed_chunks.append((index, str(e)))
+                    print(
+                        f"FAILED: Chunk {index + 1}/{len(chunks)} "
+                        f"after all retry attempts."
+                    )
+                    print(f"Error: {e}")
 
     # Report every failed chunk before stopping the summarization.
     if failed_chunks:
@@ -260,36 +267,54 @@ def summarize_video(chunks):
             f"processing {len(partial_summaries)} summaries..."
         )
 
-        combined_summaries = []
+        batches = [
+            partial_summaries[i:i + 5]
+            for i in range(0, len(partial_summaries), 5)
+        ]
+        combined_summaries = [None] * len(batches)
+        batches_to_reduce = []
 
-        for i in range(0, len(partial_summaries), 5):
-            batch = partial_summaries[i:i + 5]
-
+        for group_idx, batch in enumerate(batches):
             # A single leftover summary can be carried forward unchanged.
             # This avoids an unnecessary Gemini request.
             if len(batch) == 1:
-                combined_summaries.append(batch[0])
+                combined_summaries[group_idx] = batch[0]
                 continue
 
             batch_text = "\n\n".join(batch)
-
             if not batch_text.strip():
                 raise RuntimeError(
-                    f"Reduce round {reduce_round}, group {i // 5 + 1} "
+                    f"Reduce round {reduce_round}, group {group_idx + 1} "
                     "has empty input."
                 )
+            batches_to_reduce.append((group_idx, batch_text))
 
-            reduced_summary = invoke_reduce_with_retry(
+        if len(batches_to_reduce) == 1:
+            group_idx, batch_text = batches_to_reduce[0]
+            combined_summaries[group_idx] = invoke_reduce_with_retry(
                 reduce_chain,
                 batch_text,
                 max_retries=3
             )
-
-            combined_summaries.append(reduced_summary)
-            print(f"Combined summary group {i // 5 + 1}")
+            print(f"Combined summary group {group_idx + 1}")
+        elif len(batches_to_reduce) > 1:
+            with ThreadPoolExecutor(max_workers=min(5, len(batches_to_reduce))) as executor:
+                futures = {
+                    executor.submit(
+                        invoke_reduce_with_retry,
+                        reduce_chain,
+                        batch_text,
+                        3,
+                    ): group_idx
+                    for group_idx, batch_text in batches_to_reduce
+                }
+                for future in as_completed(futures):
+                    group_idx = futures[future]
+                    combined_summaries[group_idx] = future.result()
+                    print(f"Combined summary group {group_idx + 1}")
 
         # IMPORTANT: Update the list only after every group in this round
-        # has been processed. Do not move this assignment inside the for loop.
+        # has been processed. Do not move this assignment inside the loop.
         partial_summaries = combined_summaries
         reduce_round += 1
 

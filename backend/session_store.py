@@ -4,11 +4,31 @@ from uuid import uuid4
 
 
 class SessionStore:
-    """Thread-safe in-memory store for processed YouTube video sessions."""
+    """Thread-safe in-memory store for processed YouTube video sessions and reusable indexes."""
 
     def __init__(self) -> None:
         self._sessions: dict[str, dict[str, Any]] = {}
+        self._video_cache: dict[str, dict[str, Any]] = {}
         self._lock = Lock()
+
+    def get_cached_video(self, video_id: str) -> dict[str, Any] | None:
+        """Return reusable chunks and vector store for a previously processed video_id."""
+        with self._lock:
+            return self._video_cache.get(video_id)
+
+    def cache_video(
+        self,
+        *,
+        video_id: str,
+        chunks: list[Any],
+        vector_store: Any,
+    ) -> None:
+        """Store reusable transcript chunks and FAISS index keyed by video_id."""
+        with self._lock:
+            self._video_cache[video_id] = {
+                "chunks": chunks,
+                "vector_store": vector_store,
+            }
 
     def create_session(
         self,
@@ -51,9 +71,10 @@ class SessionStore:
                 session["summary"] = summary
 
     def clear(self) -> None:
-        """Remove all stored sessions."""
+        """Remove all stored sessions and cached video indexes."""
         with self._lock:
             self._sessions.clear()
+            self._video_cache.clear()
 
 
 session_store = SessionStore()
