@@ -11,6 +11,7 @@ from backend.services.rag import (
     create_rag_chain,
     format_timestamp,
 )
+from backend.services.summarizer import summarize_video
 from backend.services.transcript import extract_video_id, get_transcript
 from backend.services.vector_store import create_retriever, create_vector_store
 
@@ -68,6 +69,15 @@ class ChatResponse(BaseModel):
     session_id: str
     answer: str
     sources: list[SourceTimestamp]
+
+
+class SummarizeRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, description="Session ID returned by /api/video/process.")
+
+
+class SummarizeResponse(BaseModel):
+    session_id: str
+    summary: str
 
 
 @app.get("/")
@@ -169,4 +179,30 @@ def chat_with_video(payload: ChatRequest):
         session_id=session_id,
         answer=answer,
         sources=sources,
+    )
+
+
+@app.post("/api/video/summarize", response_model=SummarizeResponse)
+def summarize_processed_video(payload: SummarizeRequest):
+    """Generate and cache a full-video summary for the given session."""
+    session_id = payload.session_id.strip()
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Session ID must not be empty.")
+
+    session = video_sessions.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found. Please process a video first.")
+
+    if session["summary"] is None:
+        try:
+            session["summary"] = summarize_video(session["chunks"])
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to summarize video: {exc}",
+            ) from exc
+
+    return SummarizeResponse(
+        session_id=session_id,
+        summary=session["summary"],
     )
