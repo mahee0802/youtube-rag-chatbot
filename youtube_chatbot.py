@@ -1,30 +1,13 @@
-import os
-from pathlib import Path
-
-from dotenv import load_dotenv
-
 from backend.services.chunking import create_chunks
-from backend.services.rag import answer_question, create_rag_chain, format_timestamp
+from backend.services.rag import (
+    _load_gemini_config,
+    answer_question,
+    create_rag_chain,
+    format_timestamp,
+)
 from backend.services.summarizer import summarize_video
 from backend.services.transcript import extract_video_id, get_transcript
 from backend.services.vector_store import create_retriever, create_vector_store
-
-
-# ============================================================
-# STEP 0: ENVIRONMENT CONFIGURATION
-# ============================================================
-
-BASE_DIR = Path(__file__).resolve().parent
-
-load_dotenv(BASE_DIR / ".env")
-
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-
-if not GOOGLE_API_KEY:
-    raise ValueError(
-        "Google API key not found! Please add GOOGLE_API_KEY to your .env file."
-    )
 
 
 # ============================================================
@@ -32,6 +15,8 @@ if not GOOGLE_API_KEY:
 # ============================================================
 
 def main():
+    _load_gemini_config()
+
     print("\n===================================")
     print("       YOUTUBE RAG CHATBOT")
     print("===================================")
