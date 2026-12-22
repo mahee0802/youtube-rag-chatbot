@@ -80,6 +80,14 @@ class SummarizeResponse(BaseModel):
     summary: str
 
 
+class VideoStatusResponse(BaseModel):
+    session_id: str
+    video_id: str
+    status: str
+    chunk_count: int
+    summary_cached: bool
+
+
 @app.get("/")
 def read_root():
     """Confirm that the backend server is running."""
@@ -205,4 +213,21 @@ def summarize_processed_video(payload: SummarizeRequest):
     return SummarizeResponse(
         session_id=session_id,
         summary=session["summary"],
+    )
+
+
+@app.get("/api/video/status/{session_id}", response_model=VideoStatusResponse)
+def get_video_status(session_id: str):
+    """Return processing status and summary cache state for a session."""
+    normalized_session_id = session_id.strip()
+    session = video_sessions.get(normalized_session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found. Please process a video first.")
+
+    return VideoStatusResponse(
+        session_id=normalized_session_id,
+        video_id=session["video_id"],
+        status="processed",
+        chunk_count=session["chunk_count"],
+        summary_cached=session["summary"] is not None,
     )
